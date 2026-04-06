@@ -1,0 +1,416 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Loader2, Download, Users, Vote, UserPlus, FileText, BarChart3, PieChart } from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
+const COMMITTEE_LABELS: Record<string, string> = {
+    president: "رئيس اتحاد الطلاب",
+    vice_president: "نائب رئيس اتحاد الطلاب",
+    families: "لجنة الأسر",
+    sports: "النشاط الرياضي",
+    cultural: "النشاط الثقافي",
+    artistic: "النشاط الفني",
+    scouts: "الجوالة والخدمة العامة",
+    social: "النشاط الاجتماعي والرحلات",
+    scientific: "النشاط العلمي والتكنولوجي"
+};
+
+interface Stats {
+    totalStudents: number;
+    totalCandidates: number;
+    pendingCandidates: number;
+    approvedCandidates: number;
+    rejectedCandidates: number;
+    totalVotes: number;
+    totalAppeals: number;
+    pendingAppeals: number;
+    votersCount: number;
+    turnoutPercentage: number;
+}
+
+interface CandidatesByCommittee {
+    committee: string;
+    count: number;
+    approved: number;
+}
+
+interface VotesByCommittee {
+    committee: string;
+    votes: number;
+}
+
+export default function AdminReportsPage() {
+    const [loading, setLoading] = useState(true);
+    const [stats, setStats] = useState<Stats | null>(null);
+    const [candidatesByCommittee, setCandidatesByCommittee] = useState<CandidatesByCommittee[]>([]);
+    const [votesByCommittee, setVotesByCommittee] = useState<VotesByCommittee[]>([]);
+    const supabase = createClient();
+
+    useEffect(() => {
+        fetchReportData();
+    }, []);
+
+    const fetchReportData = async () => {
+        setLoading(true);
+        try {
+            // Fetch total students
+            const { count: totalStudents } = await supabase
+                .from('profiles')
+                .select('*', { count: 'exact', head: true })
+                .eq('role', 'student');
+
+            // Fetch candidates stats
+            const { data: candidatesData } = await supabase
+                .from('candidates')
+                .select('status, committee');
+
+            const candidates = (candidatesData || []) as { status: string; committee: string }[];
+
+            const totalCandidates = candidates.length;
+            const pendingCandidates = candidates.filter(c => c.status === 'pending').length;
+            const approvedCandidates = candidates.filter(c => c.status === 'approved').length;
+            const rejectedCandidates = candidates.filter(c => c.status === 'rejected').length;
+
+            // Group candidates by committee
+            const committeeGroups = candidates.reduce((acc: Record<string, { total: number; approved: number }>, c) => {
+                if (!acc[c.committee]) {
+                    acc[c.committee] = { total: 0, approved: 0 };
+                }
+                acc[c.committee].total++;
+                if (c.status === 'approved') acc[c.committee].approved++;
+                return acc;
+            }, {});
+
+            const candidatesByCommitteeData = Object.entries(committeeGroups).map(([committee, data]) => ({
+                committee,
+                count: data.total,
+                approved: data.approved
+            }));
+
+            // Fetch votes stats
+            const { data: votesData } = await supabase
+                .from('votes')
+                .select('voter_id, committee');
+
+            const votes = (votesData || []) as { voter_id: string; committee: string }[];
+
+            const totalVotes = votes.length;
+            const uniqueVoters = new Set(votes.map(v => v.voter_id)).size;
+
+            // Group votes by committee
+            const voteGroups = votes.reduce((acc: Record<string, number>, v) => {
+                acc[v.committee] = (acc[v.committee] || 0) + 1;
+                return acc;
+            }, {});
+
+            const votesByCommitteeData = Object.entries(voteGroups).map(([committee, count]) => ({
+                committee,
+                votes: count
+            }));
+
+            // Fetch appeals stats
+            const { data: appealsData } = await supabase
+                .from('appeals')
+                .select('status');
+
+            const appeals = (appealsData || []) as { status: string }[];
+
+            const totalAppeals = appeals.length;
+            const pendingAppeals = appeals.filter(a => a.status === 'pending').length;
+
+            // Calculate turnout
+            const turnoutPercentage = totalStudents ? Math.round((uniqueVoters / totalStudents) * 100) : 0;
+
+            setStats({
+                totalStudents: totalStudents || 0,
+                totalCandidates,
+                pendingCandidates,
+                approvedCandidates,
+                rejectedCandidates,
+                totalVotes,
+                totalAppeals,
+                pendingAppeals,
+                votersCount: uniqueVoters,
+                turnoutPercentage
+            });
+
+            setCandidatesByCommittee(candidatesByCommitteeData);
+            setVotesByCommittee(votesByCommitteeData);
+
+        } catch (error) {
+            console.error("Error fetching report data:", error);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const exportReport = () => {
+        if (!stats) return;
+
+        const reportData = {
+            generatedAt: new Date().toISOString(),
+            stats,
+            candidatesByCommittee,
+            votesByCommittee
+        };
+
+        const blob = new Blob([JSON.stringify(reportData, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `election-report-${new Date().toISOString().split('T')[0]}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+
+    const exportCSV = () => {
+        if (!stats) return;
+
+        let csv = "التقرير الإحصائي للانتخابات\n\n";
+        csv += "البند,القيمة\n";
+        csv += `إجمالي الطلاب,${stats.totalStudents}\n`;
+        csv += `إجمالي المرشحين,${stats.totalCandidates}\n`;
+        csv += `المرشحين المعتمدين,${stats.approvedCandidates}\n`;
+        csv += `المرشحين المرفوضين,${stats.rejectedCandidates}\n`;
+        csv += `طلبات قيد المراجعة,${stats.pendingCandidates}\n`;
+        csv += `إجمالي الأصوات,${stats.totalVotes}\n`;
+        csv += `عدد المصوتين,${stats.votersCount}\n`;
+        csv += `نسبة المشاركة,${stats.turnoutPercentage}%\n`;
+        csv += `إجمالي الطعون,${stats.totalAppeals}\n`;
+        csv += `طعون قيد المراجعة,${stats.pendingAppeals}\n`;
+
+        csv += "\n\nالمرشحين حسب اللجنة\n";
+        csv += "اللجنة,إجمالي المرشحين,المعتمدين\n";
+        candidatesByCommittee.forEach(c => {
+            csv += `${COMMITTEE_LABELS[c.committee] || c.committee},${c.count},${c.approved}\n`;
+        });
+
+        csv += "\n\nالأصوات حسب اللجنة\n";
+        csv += "اللجنة,عدد الأصوات\n";
+        votesByCommittee.forEach(v => {
+            csv += `${COMMITTEE_LABELS[v.committee] || v.committee},${v.votes}\n`;
+        });
+
+        const blob = new Blob(["\ufeff" + csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `election-report-${new Date().toISOString().split('T')[0]}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+
+    if (loading) {
+        return (
+            <div className="flex justify-center items-center py-20">
+                <Loader2 className="h-10 w-10 animate-spin text-primary" />
+            </div>
+        );
+    }
+
+    return (
+        <div className="space-y-6 md:space-y-8">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 md:gap-0">
+                <div>
+                    <h1 className="text-2xl md:text-3xl font-bold text-primary">التقارير والإحصائيات</h1>
+                    <p className="text-muted-foreground">نظرة شاملة على بيانات الانتخابات</p>
+                </div>
+                <div className="flex gap-2 w-full md:w-auto">
+                    <Button variant="outline" onClick={exportCSV} className="flex-1 md:flex-none">
+                        <Download className="h-4 w-4 ml-2" />
+                        تصدير CSV
+                    </Button>
+                    <Button onClick={exportReport} className="flex-1 md:flex-none">
+                        <Download className="h-4 w-4 ml-2" />
+                        تصدير JSON
+                    </Button>
+                </div>
+            </div>
+
+            {/* Overview Stats */}
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+                <Card>
+                    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                        <CardTitle className="text-sm font-medium">إجمالي الطلاب</CardTitle>
+                        <Users className="h-4 w-4 text-muted-foreground" />
+                    </CardHeader>
+                    <CardContent>
+                        <div className="text-3xl font-bold">{stats?.totalStudents}</div>
+                        <p className="text-xs text-muted-foreground">المسجلين في النظام</p>
+                    </CardContent>
+                </Card>
+
+                <Card>
+                    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                        <CardTitle className="text-sm font-medium">المرشحين</CardTitle>
+                        <UserPlus className="h-4 w-4 text-muted-foreground" />
+                    </CardHeader>
+                    <CardContent>
+                        <div className="text-3xl font-bold">{stats?.totalCandidates}</div>
+                        <div className="flex gap-2 mt-1">
+                            <Badge variant="default">{stats?.approvedCandidates} معتمد</Badge>
+                            <Badge variant="secondary">{stats?.pendingCandidates} قيد المراجعة</Badge>
+                        </div>
+                    </CardContent>
+                </Card>
+
+                <Card>
+                    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                        <CardTitle className="text-sm font-medium">الأصوات</CardTitle>
+                        <Vote className="h-4 w-4 text-muted-foreground" />
+                    </CardHeader>
+                    <CardContent>
+                        <div className="text-3xl font-bold">{stats?.totalVotes}</div>
+                        <p className="text-xs text-muted-foreground">{stats?.votersCount} مصوّت فريد</p>
+                    </CardContent>
+                </Card>
+
+                <Card>
+                    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                        <CardTitle className="text-sm font-medium">نسبة المشاركة</CardTitle>
+                        <PieChart className="h-4 w-4 text-muted-foreground" />
+                    </CardHeader>
+                    <CardContent>
+                        <div className="text-3xl font-bold text-primary">{stats?.turnoutPercentage}%</div>
+                        <div className="w-full bg-slate-200 rounded-full h-2 mt-2">
+                            <div
+                                className="bg-primary h-2 rounded-full transition-all"
+                                style={{ width: `${stats?.turnoutPercentage || 0}%` }}
+                            />
+                        </div>
+                    </CardContent>
+                </Card>
+            </div>
+
+            {/* Detailed Tables */}
+            <div className="grid gap-4 md:gap-6 md:grid-cols-2">
+                {/* Candidates by Committee */}
+                <Card>
+                    <CardHeader>
+                        <CardTitle className="flex items-center gap-2">
+                            <BarChart3 className="h-5 w-5" />
+                            المرشحين حسب اللجنة
+                        </CardTitle>
+                        <CardDescription>توزيع المرشحين على اللجان المختلفة</CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                        {candidatesByCommittee.length === 0 ? (
+                            <p className="text-muted-foreground text-center py-4">لا يوجد مرشحين حالياً</p>
+                        ) : (
+                            <Table>
+                                <TableHeader>
+                                    <TableRow>
+                                        <TableHead>اللجنة</TableHead>
+                                        <TableHead className="text-center">الإجمالي</TableHead>
+                                        <TableHead className="text-center">المعتمدين</TableHead>
+                                    </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                    {candidatesByCommittee.map((row) => (
+                                        <TableRow key={row.committee}>
+                                            <TableCell className="font-medium">
+                                                {COMMITTEE_LABELS[row.committee] || row.committee}
+                                            </TableCell>
+                                            <TableCell className="text-center">{row.count}</TableCell>
+                                            <TableCell className="text-center">
+                                                <Badge variant={row.approved > 0 ? "default" : "secondary"}>
+                                                    {row.approved}
+                                                </Badge>
+                                            </TableCell>
+                                        </TableRow>
+                                    ))}
+                                </TableBody>
+                            </Table>
+                        )}
+                    </CardContent>
+                </Card>
+
+                {/* Votes by Committee */}
+                <Card>
+                    <CardHeader>
+                        <CardTitle className="flex items-center gap-2">
+                            <Vote className="h-5 w-5" />
+                            الأصوات حسب اللجنة
+                        </CardTitle>
+                        <CardDescription>توزيع الأصوات على اللجان المختلفة</CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                        {votesByCommittee.length === 0 ? (
+                            <p className="text-muted-foreground text-center py-4">لا توجد أصوات حالياً</p>
+                        ) : (
+                            <Table>
+                                <TableHeader>
+                                    <TableRow>
+                                        <TableHead>اللجنة</TableHead>
+                                        <TableHead className="text-center">عدد الأصوات</TableHead>
+                                    </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                    {votesByCommittee.map((row) => (
+                                        <TableRow key={row.committee}>
+                                            <TableCell className="font-medium">
+                                                {COMMITTEE_LABELS[row.committee] || row.committee}
+                                            </TableCell>
+                                            <TableCell className="text-center">
+                                                <Badge variant="default" className="text-lg px-3">
+                                                    {row.votes}
+                                                </Badge>
+                                            </TableCell>
+                                        </TableRow>
+                                    ))}
+                                </TableBody>
+                            </Table>
+                        )}
+                    </CardContent>
+                </Card>
+            </div>
+
+            {/* Appeals Summary */}
+            <Card>
+                <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                        <FileText className="h-5 w-5" />
+                        ملخص الطعون
+                    </CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-center">
+                        <div className="bg-slate-50 p-4 rounded-lg">
+                            <p className="text-3xl font-bold">{stats?.totalAppeals}</p>
+                            <p className="text-sm text-muted-foreground">إجمالي الطعون</p>
+                        </div>
+                        <div className="bg-yellow-50 p-4 rounded-lg">
+                            <p className="text-3xl font-bold text-yellow-600">{stats?.pendingAppeals}</p>
+                            <p className="text-sm text-muted-foreground">قيد المراجعة</p>
+                        </div>
+                        <div className="bg-green-50 p-4 rounded-lg">
+                            <p className="text-3xl font-bold text-green-600">
+                                {(stats?.totalAppeals || 0) - (stats?.pendingAppeals || 0)}
+                            </p>
+                            <p className="text-sm text-muted-foreground">تم الفصل فيها</p>
+                        </div>
+                        <div className="bg-blue-50 p-4 rounded-lg">
+                            <p className="text-3xl font-bold text-blue-600">
+                                {stats?.totalAppeals ? Math.round(((stats.totalAppeals - stats.pendingAppeals) / stats.totalAppeals) * 100) : 0}%
+                            </p>
+                            <p className="text-sm text-muted-foreground">نسبة الإنجاز</p>
+                        </div>
+                    </div>
+                </CardContent>
+            </Card>
+
+            {/* Refresh Button */}
+            <div className="flex justify-center">
+                <Button variant="outline" onClick={fetchReportData} disabled={loading}>
+                    {loading ? <Loader2 className="h-4 w-4 animate-spin ml-2" /> : null}
+                    تحديث البيانات
+                </Button>
+            </div>
+        </div>
+    );
+}
